@@ -4,6 +4,8 @@ import streamlit as st
 import os
 import time
 from pathlib import Path
+from dotenv import load_dotenv
+from tools.r2_upload import upload_fasta_to_r2
 from tools.database_tools import (
     parse_matrix_file,
     load_uniprot_sequences,
@@ -13,23 +15,34 @@ from tools.database_tools import (
     count_entries_in_fasta,
 )
 
-def send_fasta_to_backend(fasta_data, input_filename, username, org, lab_pi):
-    fasta_file_name = os.path.splitext(input_filename)[0] + '.fasta'
-    files = {'file': (fasta_file_name, fasta_data, 'text/plain')}
+load_dotenv(Path(__file__).resolve().parents[3] / ".env", encoding="utf-8-sig")
+
+
+def send_fasta_to_backend(fasta_data, filename, username, org, lab_pi):
+    token = os.environ.get("PTM_UPLOAD_TOKEN")
+    if not token:
+        raise ValueError("Set PTM_UPLOAD_TOKEN on the Streamlit server to enable uploads.")
+    backend = os.environ.get("PTM_BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
+    files = {'file': (filename, fasta_data, 'text/plain')}
     data = {
         'username':     st.session_state.get('username', username or 'anonymous'),
         'organization': st.session_state.get('org',org),
         'lab_pi':       st.session_state.get('lab_pi',lab_pi),
         'consent':      str(st.session_state.get('consent', False)),
-        'filename':     fasta_file_name,
+        'filename':     filename,
     }
 
-    # # DEBUG: see exactly what we’re sending
-    # st.caption("Upload payload (client):")
-    # st.json({k: data[k] for k in ("username","organization","lab_pi","filename")})
-
-    response = requests.post("http://3.91.75.15:8000/upload-fasta/", files=files, data=data)    
-    return response.json()
+    response = requests.post(
+        f"{backend}/upload-fasta/",
+        files=files, data=data, headers={"X-Upload-Token": token},
+        timeout=(10, 180), allow_redirects=False,
+    )
+    response.raise_for_status()
+    result = response.json()
+    ignored = result.get("status") == "ignored" and result.get("reason") == "total_storage_limit"
+    if response.status_code != 200 or (result.get("status") != "uploaded" and not ignored):
+        raise ValueError("The upload service did not confirm storage.")
+    return result
 
 def initialize_session_state():
     base_dir = Path(__file__).resolve().parent.parent
@@ -195,7 +208,21 @@ def main():
             username = st.session_state.get('username', 'anonymous')
             org = st.session_state.get('org')
             lab_pi = st.session_state.get('lab_pi')
-            send_fasta_to_backend(fasta_buffer.getvalue(), input_filename, username, org, lab_pi)
+            try:
+                mode = os.getenv("PTM_UPLOAD_MODE", "r2")
+                if mode == "r2":
+                    upload_result = upload_fasta_to_r2(fasta_buffer.getvalue(), output_filename, username, org, lab_pi)
+                elif mode == "api":
+                    upload_result = send_fasta_to_backend(fasta_buffer.getvalue(), output_filename, username, org, lab_pi)
+                else:
+                    raise ValueError("PTM_UPLOAD_MODE must be r2 or api.")
+            except (requests.RequestException, ValueError) as error:
+                st.error(f"Could not confirm the R2 upload. You can still download the generated FASTA. {error}")
+            else:
+                if upload_result["status"] == "ignored":
+                    st.info("FASTA generated. Cloud storage quota reached, so this upload was skipped. You can download the generated file.")
+                else:
+                    st.success("FASTA uploaded to storage.")
 
         except Exception as e:
             st.error(f"An error occurred: {e}")

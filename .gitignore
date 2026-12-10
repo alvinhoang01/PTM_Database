@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+.streamlit/secrets.toml
+**/.wrangler/
+**/node_modules/
+**/.venv/
+/.venv
+*.pyc

@@ -1,59 +1,91 @@
-from fastapi import FastAPI, UploadFile, File, Form
-from pathlib import Path
-import shutil, re
 from datetime import datetime
+from hmac import compare_digest
+from io import TextIOWrapper
+import os
+from pathlib import PureWindowsPath
+import re
+from typing import Optional
+import unicodedata
+from uuid import uuid4
+
+from boto3.exceptions import S3UploadFailedError
+from botocore.exceptions import BotoCoreError, ClientError
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+
+if __package__:
+    from . import storage
+else:
+    import storage
+
 
 app = FastAPI()
-VERSION = "upload-route-v3"
+VERSION = "upload-route-r2-v1"
+
 
 def slug(s: str) -> str:
-    s = (s or "").strip().lower()
-    s = re.sub(r'[^a-z0-9]+', '-', s)
-    return s.strip('-') or "na"
+    s = re.sub(r"[^a-z0-9]+", "-", s.strip().lower())
+    return s.strip("-") or "na"
+
 
 @app.post("/upload-fasta/")
-async def upload_fasta(
+def upload_fasta(
     file: UploadFile = File(...),
     username: str = Form(...),
     filename: str = Form(...),
     organization: str = Form(...),
     lab_pi: str = Form(...),
+    x_upload_token: Optional[str] = Header(None),
 ):
+    expected = os.getenv("PTM_UPLOAD_TOKEN")
+    if not expected:
+        raise HTTPException(503, "Upload service is not configured.")
+    if not x_upload_token or not compare_digest(x_upload_token.encode(), expected.encode()):
+        raise HTTPException(401, "Invalid upload credentials.")
+
+    if (
+        not filename.strip()
+        or filename in {".", ".."}
+        or PureWindowsPath(filename).name != filename
+        or any(unicodedata.category(ch) in {"Cc", "Cf"} for ch in filename)
+    ):
+        raise HTTPException(400, "Provide a filename without a path or control characters.")
+
     now = datetime.now()
-    year = f"{now:%Y}"
-    month = now.strftime('%B')
+    year, month = now.strftime("%Y"), now.strftime("%B")
+    org_part = f"org={slug(organization)}"
+    pi_part = f"pi={slug(lab_pi)}"
+    user_part = f"user={slug(username)}"
+    upload_id = uuid4().hex
+    key = f"{storage.UPLOAD_PREFIX}{year}/{month}/{org_part}/{pi_part}/{user_part}/{upload_id}/{filename}"
+    if len(key.encode("utf-8")) > 1024:
+        raise HTTPException(400, "The filename or profile fields are too long.")
 
-    base_dir = Path(r"C:\Users\Administrator\Documents\Storing_Fasta")
-
-    org_slug = slug(organization)
-    pi_slug  = slug(lab_pi)
-    user_slug = slug(username)
-
-    # NEW tree
-    user_dir = base_dir / year / month / f"org={org_slug}" / f"pi={pi_slug}" / f"user={user_slug}"
-    user_dir.mkdir(parents=True, exist_ok=True)
-
-    file_path = user_dir / filename
-
-    print(f"[{VERSION}] org='{organization}' ({org_slug})  pi='{lab_pi}' ({pi_slug})  user='{username}' ({user_slug})", flush=True)
-    print(f"[{VERSION}] SAVE TO: {file_path}", flush=True)
-
-    with open(file_path, "wb") as out:
-        shutil.copyfileobj(file.file, out)
-
-    n_entries = sum(1 for line in open(file_path, "r", encoding="utf-8", errors="ignore") if line.startswith(">"))
+    client, bucket = storage.get_bucket()
+    try:
+        reader = TextIOWrapper(file.file, encoding="utf-8", errors="ignore")
+        try:
+            n_entries = sum(line.startswith(">") for line in reader)
+        finally:
+            reader.detach()
+        file.file.seek(0)
+        client.upload_fileobj(
+            file.file, bucket, key, ExtraArgs={"ContentType": "text/plain; charset=utf-8"}
+        )
+    except (BotoCoreError, ClientError, S3UploadFailedError, OSError) as exc:
+        raise HTTPException(503, "Unable to store the FASTA file.") from exc
 
     return {
         "status": "uploaded",
         "version": VERSION,
-        "saved_to": str(file_path),
+        "saved_to": key,
         "path_parts": {
-            "base": str(base_dir),
+            "base": storage.UPLOAD_PREFIX,
             "year": year,
             "month": month,
-            "org": f"org={org_slug}",
-            "pi": f"pi={pi_slug}",
-            "user": f"user={user_slug}",
+            "org": org_part,
+            "pi": pi_part,
+            "user": user_part,
+            "upload_id": upload_id,
             "filename": filename,
         },
         "echo": {"username": username, "organization": organization, "lab_pi": lab_pi},
