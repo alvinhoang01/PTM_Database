@@ -1,0 +1,37 @@
+{
+	"name": "proteoformdb-upload-api",
+	"main": "src/main.py",
+	"compatibility_date": "2026-12-09",
+	"compatibility_flags": [
+		"python_workers"
+	],
+	"workers_dev": true,
+	"vars": {
+		"DAILY_MAX_UPLOADS": "100",
+		"DAILY_MAX_BYTES": "1073741824",
+		"TOTAL_MAX_BYTES": "5000000000"
+	},
+	"ratelimits": [
+		{
+			"name": "UPLOAD_RATE_LIMITER",
+			"namespace_id": "1001",
+			"simple": {
+				"limit": 10,
+				"period": 60
+			}
+		}
+	],
+	"d1_databases": [
+		{
+			"binding": "UPLOAD_QUOTA",
+			"database_name": "proteoformdb-upload-quota",
+			"database_id": "df78d2ab-095c-4750-97e2-73e4c8a4db4e"
+		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "FASTA_BUCKET",
+			"bucket_name": "proteoformdb"
+		}
+	]
+}

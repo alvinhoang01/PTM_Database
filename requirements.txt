@@ -99,13 +99,14 @@ pydantic==2.9.1
 pydantic_core==2.23.3
 pydeck==0.8.1b0
 Pygments==2.17.2
-PyJWT==2.9.0
+PyJWT[crypto]==2.9.0
 pyopenms==3.1.0
 pyparsing==3.1.1
 pyranges==0.1.2
 pyteomics==4.6.3
 python-dateutil==2.8.2
 python-decouple==3.8
+python-dotenv==1.0.1
 python-idzip==0.3.9
 python-multipart==0.0.9
 PyYAML==6.0.1
